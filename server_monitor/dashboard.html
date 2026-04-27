@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Server Monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0f1117;
+    --surface: #1a1d27;
+    --surface2: #252836;
+    --text: #e4e6ed;
+    --text2: #8b8fa3;
+    --border: #2e3142;
+    --green: #4ade80;
+    --yellow: #fbbf24;
+    --red: #f87171;
+    --blue: #60a5fa;
+    --purple: #a78bfa;
+    --cyan: #22d3ee;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: var(--bg); color: var(--text); padding: 20px;
+  }
+  .header {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 24px;
+  }
+  .header h1 { font-size: 24px; font-weight: 600; }
+  .header .status {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 14px; color: var(--text2);
+  }
+  .status-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+    animation: pulse 2s infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+  .grid { display: grid; gap: 16px; }
+  .grid-4 { grid-template-columns: repeat(4, 1fr); }
+  .grid-2 { grid-template-columns: repeat(2, 1fr); }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 20px;
+  }
+  .card h3 { font-size: 13px; color: var(--text2); text-transform: uppercase;
+             letter-spacing: 0.5px; margin-bottom: 12px; }
+  .metric-value { font-size: 32px; font-weight: 700; line-height: 1.2; }
+  .metric-sub { font-size: 13px; color: var(--text2); margin-top: 4px; }
+  .bar-container { height: 8px; background: var(--surface2); border-radius: 4px;
+                   margin-top: 12px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; transition: width 0.5s ease; }
+  .bar-green { background: var(--green); }
+  .bar-yellow { background: var(--yellow); }
+  .bar-red { background: var(--red); }
+  .bar-blue { background: var(--blue); }
+  .chart-container { position: relative; height: 200px; width: 100%; }
+  .process-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .process-table th { text-align: left; color: var(--text2); padding: 8px 4px;
+                      border-bottom: 1px solid var(--border); font-weight: 500; }
+  .process-table td { padding: 6px 4px; border-bottom: 1px solid var(--border); }
+  .process-table tr:last-child td { border-bottom: none; }
+  .alerts-container { max-height: 300px; overflow-y: auto; }
+  .alert-item { padding: 8px 12px; border-radius: 6px; margin-bottom: 6px;
+                font-size: 13px; background: rgba(248, 113, 113, 0.1);
+                border-left: 3px solid var(--red); }
+  .alert-item.acknowledged { opacity: 0.5; border-left-color: var(--text2); }
+  .alert-time { color: var(--text2); font-size: 11px; }
+  .system-info { font-size: 13px; line-height: 1.8; }
+  .system-info dt { color: var(--text2); display: inline; }
+  .system-info dd { display: inline; margin-right: 16px; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 16px; }
+  .tab { padding: 6px 16px; border-radius: 6px; cursor: pointer; font-size: 13px;
+         background: var(--surface2); color: var(--text2); border: none; }
+  .tab.active { background: var(--blue); color: #fff; }
+  @media (max-width: 768px) {
+    .grid-4 { grid-template-columns: repeat(2, 1fr); }
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div>
+    <h1>📊 Server Monitor</h1>
+    <div class="system-info" id="systemInfo">Loading...</div>
+  </div>
+  <div class="status">
+    <span class="status-dot"></span>
+    <span id="lastUpdate">Waiting for data...</span>
+  </div>
+</div>
+
+<!-- Top 4 cards -->
+<div class="grid grid-4" id="metricCards">
+  <div class="card"><h3>CPU</h3><div class="metric-value" id="cpuValue">--</div><div class="metric-sub" id="cpuSub">Load: --</div><div class="bar-container"><div class="bar-fill bar-blue" id="cpuBar" style="width:0%"></div></div></div>
+  <div class="card"><h3>Memory</h3><div class="metric-value" id="memValue">--</div><div class="metric-sub" id="memSub">-- / --</div><div class="bar-container"><div class="bar-fill bar-yellow" id="memBar" style="width:0%"></div></div></div>
+  <div class="card"><h3>Disk</h3><div class="metric-value" id="diskValue">--</div><div class="metric-sub" id="diskSub">-- / --</div><div class="bar-container"><div class="bar-fill bar-red" id="diskBar" style="width:0%"></div></div></div>
+  <div class="card"><h3>Network</h3><div class="metric-value" id="netValue">--</div><div class="metric-sub" id="netSub">↓ -- / ↑ --</div></div>
+</div>
+
+<!-- Charts Row -->
+<div class="grid grid-2" style="margin-top: 16px;">
+  <div class="card"><h3>CPU Usage (%)</h3><div class="chart-container"><canvas id="cpuChart"></canvas></div></div>
+  <div class="card"><h3>Memory Usage (%)</h3><div class="chart-container"><canvas id="memChart"></canvas></div></div>
+</div>
+
+<!-- Bottom Row: Processes + Alerts + System -->
+<div class="grid grid-2" style="margin-top: 16px;">
+  <div class="card">
+    <h3>Top Processes</h3>
+    <div style="max-height: 300px; overflow-y: auto;">
+      <table class="process-table"><thead><tr><th>PID</th><th>Name</th><th>CPU%</th><th>Mem%</th></tr></thead>
+      <tbody id="processBody"></tbody></table>
+    </div>
+  </div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 style="margin:0">Alerts</h3>
+      <button class="tab" onclick="openAlertModal()" style="font-size:12px">+ Add Rule</button>
+    </div>
+    <div style="margin-top:8px">
+      <div class="tabs" id="alertTabs">
+        <button class="tab active" data-tab="events" onclick="switchAlertTab('events')">Events</button>
+        <button class="tab" data-tab="rules" onclick="switchAlertTab('rules')">Rules</button>
+      </div>
+      <div id="alertEvents" class="alerts-container"></div>
+      <div id="alertRules" style="display:none"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Alert Rule Modal -->
+<div id="alertModal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.6);z-index:100;display:none;align-items:center;justify-content:center">
+  <div class="card" style="width:400px;max-width:90vw">
+    <h3 style="margin-bottom:16px">New Alert Rule</h3>
+    <form id="alertForm" onsubmit="createAlertRule(event)">
+      <div style="margin-bottom:12px">
+        <label style="font-size:12px;color:var(--text2);display:block;margin-bottom:4px">Name</label>
+        <input name="name" required style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text)">
+      </div>
+      <div style="margin-bottom:12px">
+        <label style="font-size:12px;color:var(--text2);display:block;margin-bottom:4px">Metric</label>
+        <select name="metric" style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text)">
+          <option value="cpu.percent">CPU %</option>
+          <option value="memory.percent">Memory %</option>
+          <option value="disk.percent">Disk %</option>
+        </select>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px">
+        <div>
+          <label style="font-size:12px;color:var(--text2);display:block;margin-bottom:4px">Condition</label>
+          <select name="condition" style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text)">
+            <option value="gt">&gt; (greater than)</option>
+            <option value="lt">&lt; (less than)</option>
+          </select>
+        </div>
+        <div>
+          <label style="font-size:12px;color:var(--text2);display:block;margin-bottom:4px">Threshold</label>
+          <input name="threshold" type="number" step="0.1" required style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text)">
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="tab" onclick="closeAlertModal()">Cancel</button>
+        <button type="submit" class="tab active">Create</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+// ─── State ──────────────────────────────────────────────────
+const historyLen = 120;
+const cpuData = new Array(historyLen).fill(0);
+const memData = new Array(historyLen).fill(0);
+const labels = new Array(historyLen).fill('');
+
+// Charts
+const cpuCtx = document.getElementById('cpuChart').getContext('2d');
+const cpuChart = new Chart(cpuCtx, {
+  type: 'line', data: { labels, datasets: [{
+    label: 'CPU', data: cpuData, borderColor: '#60a5fa',
+    backgroundColor: 'rgba(96,165,250,0.1)', fill: true,
+    tension: 0.3, pointRadius: 0, borderWidth: 2,
+  }]},
+  options: { responsive: true, maintainAspectRatio: false,
+    animation: { duration: 300 },
+    scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { color: '#8b8fa3' } } },
+    plugins: { legend: { display: false } },
+  }
+});
+
+const memCtx = document.getElementById('memChart').getContext('2d');
+const memChart = new Chart(memCtx, {
+  type: 'line', data: { labels, datasets: [{
+    label: 'Memory', data: memData, borderColor: '#fbbf24',
+    backgroundColor: 'rgba(251,191,36,0.1)', fill: true,
+    tension: 0.3, pointRadius: 0, borderWidth: 2,
+  }]},
+  options: { responsive: true, maintainAspectRatio: false,
+    animation: { duration: 300 },
+    scales: { x: { display: false }, y: { min: 0, max: 100, ticks: { color: '#8b8fa3' } } },
+    plugins: { legend: { display: false } },
+  }
+});
+
+function fmtBytes(bytes) {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0; let v = bytes;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(1) + ' ' + units[i];
+}
+function fmtNet(bytes) {
+  if (!bytes) return '0 b';
+  const units = ['b', 'Kb', 'Mb', 'Gb'];
+  let i = 0; let v = bytes;
+  while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
+  return v.toFixed(1) + ' ' + units[i];
+}
+
+function barColor(pct) {
+  if (pct > 90) return 'var(--red)';
+  if (pct > 70) return 'var(--yellow)';
+  return 'var(--green)';
+}
+
+function updateDashboard(data) {
+  const t = new Date(data.timestamp * 1000).toLocaleTimeString();
+  document.getElementById('lastUpdate').textContent = 'Last update: ' + t;
+
+  // CPU
+  const cpuPct = data.cpu.percent;
+  document.getElementById('cpuValue').textContent = cpuPct.toFixed(1) + '%';
+  document.getElementById('cpuSub').textContent = 'Load: ' + data.cpu.load_avg.join(', ');
+  document.getElementById('cpuBar').style.width = Math.min(cpuPct, 100) + '%';
+  document.getElementById('cpuBar').style.background = barColor(cpuPct);
+
+  // Memory
+  const memPct = data.memory.percent;
+  document.getElementById('memValue').textContent = memPct.toFixed(1) + '%';
+  document.getElementById('memSub').textContent = fmtBytes(data.memory.used) + ' / ' + fmtBytes(data.memory.total);
+  document.getElementById('memBar').style.width = Math.min(memPct, 100) + '%';
+  document.getElementById('memBar').style.background = barColor(memPct);
+
+  // Disk
+  if (data.disk.length > 0) {
+    const disk = data.disk[0];
+    document.getElementById('diskValue').textContent = disk.percent.toFixed(1) + '%';
+    document.getElementById('diskSub').textContent = fmtBytes(disk.used) + ' / ' + fmtBytes(disk.total);
+    document.getElementById('diskBar').style.width = Math.min(disk.percent, 100) + '%';
+    document.getElementById('diskBar').style.background = barColor(disk.percent);
+  }
+
+  // Network
+  document.getElementById('netValue').textContent = fmtNet(data.network.bytes_recv_rate) + '/s';
+  document.getElementById('netSub').textContent = '↓ ' + fmtNet(data.network.bytes_recv_rate) + '/s  ↑ ' + fmtNet(data.network.bytes_sent_rate) + '/s';
+
+  // Charts
+  cpuData.push(cpuPct); cpuData.shift();
+  memData.push(memPct); memData.shift();
+  const now = new Date();
+  labels.push(now.toLocaleTimeString()); labels.shift();
+  cpuChart.update('none');
+  memChart.update('none');
+
+  // Processes
+  const procBody = document.getElementById('processBody');
+  procBody.innerHTML = '';
+  (data.processes || []).forEach(p => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${p.pid}</td><td>${p.name}</td><td>${(p.cpu_percent || 0).toFixed(1)}%</td><td>${(p.memory_percent || 0).toFixed(1)}%</td>`;
+    procBody.appendChild(tr);
+  });
+}
+
+// ─── SSE ─────────────────────────────────────────────────────
+let retryCount = 0;
+function connectSSE() {
+  const source = new EventSource('/api/metrics/stream');
+  source.onmessage = (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      updateDashboard(data);
+      retryCount = 0;
+    } catch (err) { console.error('Parse error:', err); }
+  };
+  source.onerror = () => {
+    source.close();
+    const backoff = Math.min(1000 * Math.pow(2, retryCount), 30000);
+    retryCount++;
+    setTimeout(connectSSE, backoff);
+  };
+}
+
+// ─── Initial Load ────────────────────────────────────────────
+async function loadInitial() {
+  try {
+    const [metrics, system] = await Promise.all([
+      fetch('/api/metrics').then(r => r.json()),
+      fetch('/api/system').then(r => r.json()),
+    ]);
+    updateDashboard(metrics);
+
+    const sysInfo = document.getElementById('systemInfo');
+    sysInfo.innerHTML = `<dt>Host</dt><dd>${system.hostname}</dd> <dt>OS</dt><dd>${system.os}</dd> <dt>Uptime</dt><dd>${Math.floor(system.uptime_seconds / 3600)}h</dd>`;
+
+    const netEl = document.getElementById('netValue');
+    if (netEl) netEl.textContent = '--';
+  } catch (err) {
+    console.error('Initial load failed:', err);
+  }
+}
+loadInitial();
+connectSSE();
+
+// ─── Alerts ──────────────────────────────────────────────────
+let currentAlertTab = 'events';
+
+function switchAlertTab(tab) {
+  currentAlertTab = tab;
+  document.querySelectorAll('#alertTabs .tab').forEach(t => t.classList.remove('active'));
+  document.querySelector(`#alertTabs .tab[data-tab="${tab}"]`).classList.add('active');
+  document.getElementById('alertEvents').style.display = tab === 'events' ? '' : 'none';
+  document.getElementById('alertRules').style.display = tab === 'rules' ? '' : 'none';
+  if (tab === 'events') loadAlertEvents();
+  else loadAlertRules();
+}
+
+async function loadAlertEvents() {
+  try {
+    const events = await fetch('/api/alerts/events?limit=50').then(r => r.json());
+    const container = document.getElementById('alertEvents');
+    if (events.length === 0) { container.innerHTML = '<div style="color:var(--text2);font-size:13px">No alerts yet</div>'; return; }
+    container.innerHTML = events.map(e => {
+      const t = new Date(e.timestamp * 1000).toLocaleString();
+      return `<div class="alert-item${e.acknowledged ? ' acknowledged' : ''}">
+        <div class="alert-time">${t}</div>
+        <div>${e.message}</div>
+      </div>`;
+    }).join('');
+  } catch (err) { console.error(err); }
+}
+
+async function loadAlertRules() {
+  try {
+    const rules = await fetch('/api/alerts/rules').then(r => r.json());
+    const container = document.getElementById('alertRules');
+    if (rules.length === 0) { container.innerHTML = '<div style="color:var(--text2);font-size:13px">No alert rules configured</div>'; return; }
+    container.innerHTML = rules.map(r => {
+      const cond = r.condition === 'gt' ? '>' : '<';
+      return `<div class="alert-item">
+        <div><strong>${r.name}</strong> ${r.metric} ${cond} ${r.threshold} ${r.enabled ? '✅' : '⏸️'}</div>
+        <div class="alert-time">
+          <button onclick="deleteRule(${r.id})" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:12px">Delete</button>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (err) { console.error(err); }
+}
+
+async function deleteRule(id) {
+  await fetch(`/api/alerts/rules/${id}`, { method: 'DELETE' });
+  loadAlertRules();
+}
+
+// Alert modal
+function openAlertModal() {
+  const modal = document.getElementById('alertModal');
+  modal.style.display = 'flex';
+  document.getElementById('alertForm').reset();
+}
+function closeAlertModal() {
+  document.getElementById('alertModal').style.display = 'none';
+}
+
+async function createAlertRule(e) {
+  e.preventDefault();
+  const form = e.target;
+  const data = Object.fromEntries(new FormData(form));
+  data.threshold = parseFloat(data.threshold);
+  try {
+    await fetch('/api/alerts/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    closeAlertModal();
+    loadAlertRules();
+  } catch (err) { console.error(err); }
+}
+
+// Refresh alerts periodically
+setInterval(() => {
+  if (currentAlertTab === 'events') loadAlertEvents();
+}, 10000);
+loadAlertEvents();
+loadAlertRules();
+</script>
+</body>
+</html>
